@@ -525,15 +525,17 @@ def finalize_deep_analysis(vsearch_l1_file, output_excel):
     final_df.to_excel(output_excel, index=False)
     logger.info(f"[INFO] Final in-depth analysis report generated: {output_excel}")
 
-def sanitize_sample_fasta(input_fasta_path, sanitized_fasta_path, min_len=7000, max_len=10000):
+def sanitize_sample_fasta(input_fasta_path, sanitized_fasta_path, min_len=7000, max_len=10000, max_n=4):
     """
-    I/O Streaming : Convertit les séquences en majuscules, supprime celles
-    contenant des caractères hors de {A, C, G, T} et filtre par taille.
+    I/O Streaming : Convertit les séquences en majuscules, rejette celles
+    contenant des caractères hors de {A, C, G, T, N}, plus de `max_n` bases 'N',
+    ou hors des bornes de taille [min_len, max_len].
     Complexité mémoire : O(1) (Une séquence en RAM à la fois).
     """
-    valid_bases = {"A", "C", "G", "T"}
+    valid_bases = {"A", "C", "G", "T", "N"}
     kept_count = 0
     dropped_chars = []
+    dropped_n = []
     dropped_length = []
 
     with open(input_fasta_path, 'r') as f_in, open(sanitized_fasta_path, 'w') as f_out:
@@ -554,13 +556,19 @@ def sanitize_sample_fasta(input_fasta_path, sanitized_fasta_path, min_len=7000, 
                 invalid_chars = set(full_seq) - valid_bases
                 dropped_chars.append((current_header, invalid_chars))
                 return
+
+            # 2. Contrôle du nombre maximal de bases ambiguës 'N'
+            n_count = full_seq.count("N")
+            if n_count > max_n:
+                dropped_n.append((current_header, n_count))
+                return
             
-            # 2. NOUVEAU : Évaluation des limites de taille
+            # 3. Évaluation des limites de taille
             if not (min_len <= seq_len <= max_len):
                 dropped_length.append((current_header, seq_len))
                 return
                 
-            # Si la séquence passe les deux tests, on l'écrit
+            # Si la séquence passe les trois tests, on l'écrit
             f_out.write(f"{current_header}\n{full_seq}\n")
             kept_count += 1
 
@@ -578,17 +586,20 @@ def sanitize_sample_fasta(input_fasta_path, sanitized_fasta_path, min_len=7000, 
         
         process_record() # Traitement du dernier buffer
 
-    # Observabilité (Remplacement de logger par print)
+    # Observabilité
     if dropped_chars:
-        print(f"[WARNING] Strict filtering: Rejected {len(dropped_chars)} sequence(s) containing non-conforming characters (e.g., 'N').", file=sys.stderr)
+        print(f"[WARNING] Strict filtering: Rejected {len(dropped_chars)} sequence(s) containing invalid characters (outside A, C, G, T, N).", file=sys.stderr)
     
+    if dropped_n:
+        print(f"[WARNING] Ambiguous base filtering: Rejected {len(dropped_n)} sequence(s) containing more than {max_n} 'N' bases.", file=sys.stderr)
+
     if dropped_length:
         print(f"[WARNING] Length filtering: Rejected {len(dropped_length)} sequence(s) outside thresholds ({min_len}-{max_len} bp).", file=sys.stderr)
 
     if kept_count == 0:
         raise DataValidationError(
             f"Invalid input FASTA '{input_fasta_path}': All sequences were discarded "
-            f"after strict filtering (unrecognized characters or length boundary violations)."
+            f"after strict filtering (invalid characters, >{max_n} 'N' bases, or length boundary violations)."
         )
 
     print(f"[INFO] Sanitization complete: {kept_count} sequence(s) retained in {sanitized_fasta_path}.")
