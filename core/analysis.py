@@ -178,7 +178,7 @@ def process_vsearch_clusters(vsearch_classic_file, vsearch_non_official_file, ou
         # 3. CRÉATION DU DICTIONNAIRE FINAL
         # ==========================================
         
-        display_similarity = "ND" if lineage == "ND" else f"{perc}%"
+        display_similarity = f"{perc}%"
         row_dict = {'Sequence': seq_id}
         if is_genbank:
             row_dict['Match'] = hit

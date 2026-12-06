@@ -305,6 +305,19 @@ def run_post_processing(args, analyze_dir, final_dir, vsearch_classic, vsearch_n
         print(f"[ERROR] VSEARCH subprocess execution failed. Exit code: {e.returncode}", file=sys.stderr)
         sys.exit(1)
 
+
+
+def merge_custom_with_pave(custom_fasta: Path, pave_fasta: Path, output_fasta: Path) -> Path:
+    """Concatenate pave_classic and user custom FASTA into a temporary database."""
+    with open(output_fasta, "w", encoding="utf-8") as out_f:
+        for src_path in (pave_fasta, custom_fasta):
+            with open(src_path, "r", encoding="utf-8") as in_f:
+                content = in_f.read().strip()
+                if content:
+                    out_f.write(content + "\n")
+    return output_fasta
+
+
 def run_deep_analysis(args, analyze_dir, final_dir):
     """
     Execute in-depth L1 gene analysis if divergent types were detected during primary analysis.
@@ -418,7 +431,7 @@ if __name__ == "__main__":
     # 6. Alignement VSEARCH 
     logger.info(f"Starting VSEARCH sequence alignment for run: {args_finaux.run_name}")
     
-    # --- DÉFINITION LOCALE DES CHEMINS (AVEC VERSIONING PAVE ET GENBANK) ---
+    # DÉFINITION LOCALE DES CHEMINS (AVEC VERSIONING PAVE ET GENBANK)
     db_arg_lower = str(args_finaux.db).lower()
     is_pave_mode = bool(re.fullmatch(r"pave(_\w+)?", db_arg_lower)) and not db_arg_lower.endswith((".fasta", ".fa", ".fna"))
     
@@ -442,17 +455,24 @@ if __name__ == "__main__":
             logger.critical(f"Error: PaVE reference files not found ({db_classic_path.name} or {db_non_official_path.name})")
             sys.exit(1)
     else:
-        # Résolution dynamique pour GenBank ou Base Custom
-        if str(args_finaux.db).lower() == "genbank":
-            data_dir = SCRIPT_DIR / "data"
-            # Cherche la dernière archive téléchargée (ex: genbank_2026-10-10.fasta)
+        data_dir = SCRIPT_DIR / "data"
+
+        if db_arg_lower == "genbank":
             archives = sorted(list(data_dir.glob("genbank_*.fasta")), reverse=True)
             db_classic_path = archives[0] if archives else data_dir / "genbank_database.fasta"
-        else:
+        elif Path(args_finaux.db).name.lower().startswith("genbank_"):
             db_classic_path = Path(args_finaux.db)
-            
+        else:
+            pave_classic_ref = data_dir / "pave_classic_2026.fasta"
+            if not pave_classic_ref.exists():
+                logger.critical(f"Error: Reference file not found ({pave_classic_ref.name})")
+                sys.exit(1)
+            merged_db_path = analyze_dir / f"{args_finaux.run_name}_custom_plus_pave.fasta"
+            logger.info(f"Merging custom DB ({Path(args_finaux.db).name}) with {pave_classic_ref.name}...")
+            db_classic_path = merge_custom_with_pave(Path(args_finaux.db), pave_classic_ref, merged_db_path)
+
         db_non_official_path = None
-    # -------------------------------------
+
     try:
         if is_pave_mode:
             # === DUAL-SEARCH PAVE ===
