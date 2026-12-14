@@ -121,7 +121,7 @@ def process_vsearch_clusters(vsearch_classic_file, vsearch_non_official_file, ou
             elif perc >=90.0:
                 type_val, lineage, sub_lineage, res_str = 'Same type', 'Different lineage', 'Different sublineage', 'Highly divergent - review recommended'
             else:
-                type_val, lineage, sub_lineage, res_str = 'ND', 'ND', 'ND', f"--deep_analysis 1 recommended - no strong match ({perc}%)"
+                type_val, lineage, sub_lineage, res_str = 'ND', 'ND', 'ND', f"--deep_analysis recommended - no strong match ({perc}%)"
             
         else:
             type_val, lineage, sub_lineage = 'ND', 'ND', 'ND'
