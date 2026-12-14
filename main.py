@@ -69,8 +69,8 @@ def parse_arguments():
                              "If not specified, a timestamp-based name will be used.")
 
     # Paramètre : --deep_analysis
-    parser.add_argument("--deep_analysis", type=int, choices=[0, 1], default=0,
-                        help="If set to 1, runs extra steps for divergent or novel HPV types. Default: 0.")
+    parser.add_argument("--deep_analysis", action="store_true",
+                        help="Runs extra steps for divergent or novel HPV types.")
 
     # Paramètre : --plot
     parser.add_argument("--plot", type=str, choices=["pdf", "png"], default="png",
@@ -323,7 +323,7 @@ def run_deep_analysis(args, analyze_dir, final_dir):
     Execute in-depth L1 gene analysis if divergent types were detected during primary analysis.
     """
     # 1. Évaluation de la première porte logique (L'option utilisateur)
-    if args.deep_analysis != 1 or args.db.lower() != "pave":
+    if not args.deep_analysis or not args.is_pave:
         return
 
     # Utilisation stricte de pathlib pour la résolution des chemins
