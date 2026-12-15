@@ -397,9 +397,8 @@ def extract_fasta_sequences(tsv_path, fasta_in_path, fasta_out_path):
 
 def prepare_deep_analysis_fasta(fasta_in_path, id_list_path, fasta_out_path):
     """
-    Extrait les séquences listées dans probable_newtypes.txt.
-    Applique un filtrage sur la longueur minimale (200 pb) et la pureté nucléotidique (ACGT).
-    Formate l'en-tête de sortie au format >ID|ID pour la compatibilité PUMA.
+    Extrait les séquences listées dans probable_newtypes.txt depuis le FASTA déjà assaini
+    (sanitize_sample_fasta) et formate l'en-tête de sortie au format >ID|ID pour la compatibilité PUMA.
     Remplace catch_new.pl.
     """
     # 1. Chargement des identifiants cibles (recherche en temps constant)
@@ -415,11 +414,10 @@ def prepare_deep_analysis_fasta(fasta_in_path, id_list_path, fasta_out_path):
         open(fasta_out_path, 'w').close()
         return
 
-    # Ensemble des caractères autorisés pour l'évaluation de pureté
-    valid_bases = set('ACGTacgt')
     extracted_count = 0
+    trans_table = str.maketrans(" ()", "___")
 
-    # 2. Parsing FASTA, filtrage et écriture
+    # 2. Parsing FASTA et écriture
     with open(fasta_in_path, 'r') as f_in, open(fasta_out_path, 'w') as f_out:
         header = ''
         seq_acc = []
@@ -428,18 +426,10 @@ def prepare_deep_analysis_fasta(fasta_in_path, id_list_path, fasta_out_path):
             nonlocal extracted_count
             if current_header and current_header in wanted_ids:
                 full_seq = "".join(current_seq_acc)
-                # Application des critères de qualité
-                if len(full_seq) >= 200 and set(full_seq).issubset(valid_bases):
-                    
-                    # --- AJOUT : Nettoyage strict de l'en-tête pour PUMA ---
-                    # Création d'une table de traduction (Espace, Parenthèse gauche, Parenthèse droite -> Underscores)
-                    trans_table = str.maketrans(" ()", "___")
-                    clean_header = current_header.translate(trans_table)
-                    # -------------------------------------------------------
-
-                    # Formatage strict >ID|ID exigé par PUMA avec l'en-tête propre
-                    f_out.write(f">{clean_header}|{clean_header}\n{full_seq}\n")
-                    extracted_count += 1
+                clean_header = current_header.translate(trans_table)
+                # Formatage strict >ID|ID exigé par PUMA avec l'en-tête propre
+                f_out.write(f">{clean_header}|{clean_header}\n{full_seq}\n")
+                extracted_count += 1
 
         for line in f_in:
             line = line.strip()
