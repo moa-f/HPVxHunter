@@ -54,7 +54,7 @@ def parse_arguments():
                              " - Or specify an absolute path to a custom FASTA file.")
     
     
-    # Paramètre : ----update_genbank
+    # Paramètre : --update_genbank
     parser.add_argument("--update_genbank", action="store_true",
                         help="Forces the pipeline to connect to NCBI API and download the latest sequences into a new timestamped archive.")
 
@@ -240,14 +240,12 @@ def run_post_processing(args, analyze_dir, final_dir, vsearch_classic, vsearch_n
     Post-alignment routing architecture.
     Executes the appropriate VSEARCH subprocesses based on the target database.
     """
-    genbank_matches_fasta = analyze_dir / "genbank_matches.fasta"
-    besthit_genbank_match_tsv = analyze_dir / "besthit_genbank_match.tsv"   
+    excel_file = final_dir / f"{args.run_name}_results.xlsx"
 
     try:
         # BRANCHE 1 : PAVE 
         if args.is_pave:
             print("[INFO] Primary analysis based on PaVE database")
-            excel_file = final_dir / f"{args.run_name}_results.xlsx"
             process_vsearch_clusters(
                 vsearch_classic_file=vsearch_classic, 
                 vsearch_non_official_file=vsearch_non_official,
@@ -259,13 +257,13 @@ def run_post_processing(args, analyze_dir, final_dir, vsearch_classic, vsearch_n
                 is_genbank=False
             )
 
-        # BRANCHE 2 : GENBANK OU CUSTOM DB
-        else:
-            is_gb_flag = args.db_classic.name.startswith("genbank_")
-            db_type = "GenBank" if is_gb_flag else "Custom"
-            print(f"[INFO] Main Analysis Based on {db_type} Database (Cross-aligned with PaVE)")
-            
-            # Étape A: Parsing initial (L'astuce is_genbank=True s'applique aux deux !)
+        # BRANCHE 2 : GENBANK (Avec contre-alignement sur PaVE)
+        elif args.is_genbank:
+            print("[INFO] Main Analysis Based on GenBank Database (Cross-aligned with PaVE)")
+            genbank_matches_fasta = analyze_dir / "genbank_matches.fasta"
+            besthit_genbank_match_tsv = analyze_dir / "besthit_genbank_match.tsv"
+
+            # Étape A: Parsing initial
             process_vsearch_clusters(
                 vsearch_classic_file=vsearch_classic,
                 vsearch_non_official_file=None,
@@ -276,7 +274,7 @@ def run_post_processing(args, analyze_dir, final_dir, vsearch_classic, vsearch_n
                 is_genbank=True 
             )
 
-            # Étape B: Extraction
+            # Étape B: Extraction des séquences GenBank matchées
             extract_fasta_sequences(
                 tsv_path=out_csv,
                 fasta_in_path=args.db_classic,
@@ -293,12 +291,25 @@ def run_post_processing(args, analyze_dir, final_dir, vsearch_classic, vsearch_n
             subprocess.run(vsearch_cmd_2, check=True)
 
             # Étape D: Jointure
-            excel_file = final_dir / f"{args.run_name}_results.xlsx"
             generate_final_custom_report(
                 tsv_one_path=out_csv,
                 tsv_two_path=besthit_genbank_match_tsv,
                 excel_out=excel_file,
                 format_mode="compact"
+            )
+
+        # BRANCHE 3 : CUSTOM DB (Alignement direct sur Custom + PaVE, sans remapping)
+        else:
+            print("[INFO] Main Analysis Based on Custom Database (merged with PaVE)")
+            process_vsearch_clusters(
+                vsearch_classic_file=vsearch_classic,
+                vsearch_non_official_file=None,
+                out_csv=out_csv, 
+                analyze_dir=analyze_dir, 
+                db_fasta=args.db_classic, 
+                sample_fasta=args.sample,
+                excel_out=excel_file,
+                is_genbank=True 
             )
 
     except subprocess.CalledProcessError as e:
@@ -434,7 +445,7 @@ if __name__ == "__main__":
     # DÉFINITION LOCALE DES CHEMINS (AVEC VERSIONING PAVE ET GENBANK)
     db_arg_lower = str(args_finaux.db).lower()
     is_pave_mode = bool(re.fullmatch(r"pave(_\w+)?", db_arg_lower)) and not db_arg_lower.endswith((".fasta", ".fa", ".fna"))
-    
+    is_genbank_mode = False
     
     if is_pave_mode:
         data_dir = SCRIPT_DIR / "data"
@@ -458,9 +469,11 @@ if __name__ == "__main__":
         data_dir = SCRIPT_DIR / "data"
 
         if db_arg_lower == "genbank":
+            is_genbank_mode = True
             archives = sorted(list(data_dir.glob("genbank_*.fasta")), reverse=True)
             db_classic_path = archives[0] if archives else data_dir / "genbank_database.fasta"
         elif Path(args_finaux.db).name.lower().startswith("genbank_"):
+            is_genbank_mode = True
             db_classic_path = Path(args_finaux.db)
         else:
             pave_classic_ref = data_dir / "pave_classic_2026.fasta"
@@ -505,7 +518,7 @@ if __name__ == "__main__":
             logger.info("Alignement unique terminé avec succès.")
             
     except FileNotFoundError:
-        logger.critical("f[ERROR] 'vsearch' executable not found or not present in the system PATH.")
+        logger.critical("[ERROR] 'vsearch' executable not found or not present in the system PATH.")
         sys.exit(1)
     except subprocess.CalledProcessError as e:
         logger.critical(f"[ERROR] VSEARCH execution failed (exit code: {e.returncode}).")
@@ -516,6 +529,7 @@ if __name__ == "__main__":
 
     # --- ATTACHEMENT DES VARIABLES POUR LE POST-PROCESSING ---
     args_finaux.is_pave = is_pave_mode
+    args_finaux.is_genbank = is_genbank_mode
     args_finaux.db_classic = db_classic_path
     args_finaux.db_non_official = db_non_official_path
     # ---------------------------------------------------------
@@ -526,7 +540,7 @@ if __name__ == "__main__":
     # 8. Analyse approfondie (PUMA / L1)
     run_deep_analysis(args_finaux, analyze_dir, final_dir)
 
-# ======= FINAL PLOTS =======
+    # ======= FINAL PLOTS =======
     if args_finaux.is_pave:
         excel_results = final_dir / f"{args_finaux.run_name}_results.xlsx"
         if excel_results.exists():
