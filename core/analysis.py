@@ -45,7 +45,7 @@ def get_fasta_lengths(fasta_path):
 def process_vsearch_clusters(vsearch_classic_file, vsearch_non_official_file, out_csv, analyze_dir, db_fasta, sample_fasta, excel_out=None, is_genbank=False):
     """
     Parse VSEARCH tabular output and classify nucleotide sequences.
-    Dispatches processing logic (PaVE vs. GenBank) according to the is_genbank parameter.
+    Dispatches processing logic (PaVE vs. GenBank/Custom) according to the is_genbank parameter.
     """
     sample_lengths = get_fasta_lengths(sample_fasta)
     db_lengths = get_fasta_lengths(db_fasta)
@@ -108,17 +108,17 @@ def process_vsearch_clusters(vsearch_classic_file, vsearch_non_official_file, ou
         if 0.0 < perc < 95.0:
             prob_newtypes.append(seq_id)
 
-        # ROUTAGE LOGIQUE : GENBANK vs PAVE
+        # ROUTAGE LOGIQUE : GENBANK/CUSTOM vs PAVE
         if is_genbank:
             if perc >= 99.5:
                 type_val, lineage, sub_lineage, res_str = 'Same type', 'Same lineage', 'Same sublineage', 'Perfect or near-perfect match'
-            elif perc >= 98.5:
-                type_val, lineage, sub_lineage, res_str = 'Same type', 'Different lineage', 'Different sublineage', 'Close match - minor divergence'
+            elif perc >= 99.0:
+                type_val, lineage, sub_lineage, res_str = 'Same type', 'Same lineage', 'Different sublineage', 'Close match - likely different sublineage'
             elif perc >= 98.0:
                 type_val, lineage, sub_lineage, res_str = 'Same type', 'Different lineage', 'Different sublineage', 'Minor divergent - review recommended'
             elif perc >= 95.0:
                 type_val, lineage, sub_lineage, res_str = 'Same type', 'Different lineage', 'Different sublineage', 'Moderately divergent - review recommended'
-            elif perc >=90.0:
+            elif perc >= 90.0:
                 type_val, lineage, sub_lineage, res_str = 'Same type', 'Different lineage', 'Different sublineage', 'Highly divergent - review recommended'
             else:
                 type_val, lineage, sub_lineage, res_str = 'ND', 'ND', 'ND', f"--deep_analysis recommended - no strong match ({perc}%)"
@@ -210,7 +210,7 @@ def process_vsearch_clusters(vsearch_classic_file, vsearch_non_official_file, ou
             for pt in prob_newtypes:
                 f.write(f"{pt}\n")
 
-    if excel_out and not is_genbank:
+    if excel_out:
         writer = pd.ExcelWriter(excel_out, engine='xlsxwriter')
         out_df.to_excel(writer, sheet_name='Results', index=False)
         workbook  = writer.book
@@ -232,7 +232,7 @@ def process_vsearch_clusters(vsearch_classic_file, vsearch_non_official_file, ou
 
 def generate_final_custom_report(tsv_one_path, tsv_two_path, excel_out, format_mode="compact"):
     """
-    Perform a relational join between Custom and PaVE alignment results,
+    Perform a relational join between GenBank and PaVE alignment results,
     then generate an Excel export with conditional formatting.
     """
     # 1. Parsing du fichier VSEARCH contre PAVE (tsv_two)
@@ -266,17 +266,20 @@ def generate_final_custom_report(tsv_one_path, tsv_two_path, excel_out, format_m
 
         type_ref = type_val
 
-        # Algorithme de similarité spécifique au format PAVE
-        if perc <= 85.0:
-            ls, sls, res = 'ND', 'ND', f"No significant match ({perc}), try --deep_analysis, closest type: {type_ref}"
-        elif perc >= 99.5:
+        # Algorithme de similarité harmonisé sur le format PaVE
+        if perc >= 99.5:
             ls, sls, res = lineage, sub_lineage, 'Same sublineage'
-        elif perc >= 98.5:
+        elif perc >= 99.0:
             ls, sls, res = lineage, 'ND', 'Probably new sublineage'
         elif perc >= 98.0:
-            ls, sls, res = lineage, 'ND', 'Probably new lineage'
+            ls, sls, res = 'ND', 'ND', 'Probably new lineage - Minor divergent'
+        elif perc >= 95.0:
+            ls, sls, res = 'ND', 'ND', 'Probably new lineage - Moderately divergent'
+        elif perc >= 90.0:
+            ls, sls, res = 'ND', 'ND', 'Probably new lineage - Highly divergent'
         else:
             ls, sls, res = 'ND', 'ND', f"No significant match ({perc}), try --deep_analysis, closest type: {type_ref}"
+            type_val = 'ND'
 
         diff = round(100.0 - perc, 2)
 
@@ -300,7 +303,7 @@ def generate_final_custom_report(tsv_one_path, tsv_two_path, excel_out, format_m
 
     df_pave = pd.DataFrame(pave_data)
 
-    # 2. Parsing du premier TSV (Custom/GenBank)
+    # 2. Parsing du premier TSV (GenBank)
     df1 = pd.read_csv(tsv_one_path, sep='\t')
     match_col = 'Match' if 'Match' in df1.columns else df1.columns[1]
 
