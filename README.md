@@ -7,13 +7,13 @@ HPVxHunter is an advanced bioinformatics pipeline engineered for Human Papilloma
 
 - **Adaptive Database Routing:**
   * **PaVE:** Executes parallel VSEARCH alignments against official ICTV reference types (`pave_classic`) and unofficial (`pave_non_official`). This segregation prevents misclassification, while keeping unofficial sequences available for valuable additional insights. Supports explicit database versioning (e.g., `--db pave_2026`).
-  * **GenBank:** Standard alignment against broader NCBI archives. The `--update_genbank` flag forces an automatic API connection to download and replace the local archive with the latest sequences.
-  * **Custom DB:** Accepts any user-provided FASTA file for alignment of unpublished sequences (allowing research teams to build local reference libraries while awaiting formal PaVE integration).
+  * **GenBank:** Standard alignment against local timestamped NCBI archives (supports explicit version selection, e.g., `--db genbank_2026-10-10`). The `--update_genbank` flag forces an automatic API connection to download the latest sequences into a new timestamped archive when updates are available.
+  * **Custom DB:** Accepts any user-provided FASTA file, dynamically merged with `pave_classic` for alignment of unpublished sequences (allowing research teams to build local reference libraries while awaiting formal PaVE integration).
   
 - **Precision Taxonomic Classification:** 
   * Direct lineage, sublineage, and high-risk flagging when using PaVE.
-  * Two-step back-mapping for GenBank/Custom databases (identifies the best hit, then maps it against PaVE for robust annotation).
-  * Built-in sequence length-based false-positive filtering.
+  * Two-step back-mapping for GenBank databases (identifies the best hit, then maps it against PaVE for robust annotation).
+  * Built-in input sanitization (7,000–10,000 bp length bounds, `{A, C, G, T, N}` alphabet, max 4 `'N'` bases per sequence) and sequence length-based false-positive QC.
   
 - **Nomenclature Standardization:** HPVxHunter preserves official PaVE taxonomic designations. When a genotype has established lineages but a non-subdivided root clade in the reference header (e.g., `HPV16-A`), it is standardized to `A1` (`A-1`) to ensure consistent downstream plotting. However, for genotypes represented by a single reference genome without established lineages or sub-lineages (e.g., `HPV25REF`), the pipeline retains the `REF` designation (`Lineage: REF`, `Sub-lineage: REF`, or `Hit PAVE match: HPV25REF` in GenBank/Custom mode) rather than forcing an `A1` label, avoiding the misleading implication that other lineages or sub-lineages have been identified for that type.
 
@@ -46,21 +46,26 @@ When running `HPVxHunter`, the output Excel report includes two critical columns
 ```text
 HPVxHunter/
 ├── core/
-│   ├── analysis.py
-│   ├── visualize.py
-│   └── ...
-├── data/                    
+│   ├── analysis.py                  # Sanitization, VSEARCH parsing, classification, Excel reports
+│   └── visualize.py                 # Taxonomic distribution plots (PaVE mode)
+├── data/
 │   ├── pave_classic_2026.fasta
 │   ├── pave_non_official_2026.fasta
-│   ├── DB_full_L1.fasta
+│   ├── genbank_YYYY-MM-DD.fasta     # Local timestamped NCBI archives (generated on demand)
+│   ├── DB_full_L1.fasta             # PaVE L1 reference database for Deep Analysis
 │   └── README.md
 ├── scripts/
-│   └── puma/                # PuMA dependency for Deep Analysis (L1 extraction)
-├── test_data/               # Provided sample data for testing
-│   └── test.fasta
+│   └── puma/                        # PuMA module for L1 ORF extraction
+├── test_data/
+│   └── test.fasta                   # Sample dataset for validation
 ├── results/
-├── main.py                # Main pipeline entry point
-├── environment.yml          # Conda environment configuration
+│   └── <run_name>/
+│       ├── <run_name>.log           # Unified INFO/DEBUG execution log
+│       ├── intermediates/           # Sanitized FASTA, raw TSVs, merged DB, PuMA files
+│       └── reports/                 # Final Excel reports and PNG/PDF plots
+├── main.py                          # Main pipeline entry point
+├── Dockerfile
+├── environment.yml                  # Conda environment specification
 └── README.md
 ```
 
@@ -138,15 +143,17 @@ python3 main.py --db genbank --update_genbank --sample test_data/test.fasta
 python3 main.py --db pave_2026 --sample test_data/test.fasta --deep_analysis 
 ```
 ## Command-Line Arguments
+## Command-Line Arguments
 
 | Argument | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `--db` | String | `pave` | Database selection (`pave`, `pave_XXXX`, `genbank`, or custom `.fasta` path). |
-| `--sample` | String | `test.fasta` | Input sequences in FASTA format. |
-| `--run_name` | String | Auto | Session identifier. Output files are saved in `analyze_results/<run_name>`. |
-| `--update_genbank` | Flag | False | Forces NCBI API connection to download the latest GenBank sequences. |
-| `--deep_analysis`| Integer | `0` | Set to `1` to enable L1 ORF extraction and novel type detection via PuMA. |
-| `--plot` | String | `png` | Export format for final graphical distributions (`png` or `pdf`). |
+| `--db` | String | `pave` | Reference database: `pave`, `pave_XXXX`, `genbank`, `genbank_YYYY-MM-DD`, or path to a custom `.fasta` file. |
+| `--sample` | String | `test_data/test.fasta` | Input query sequences in FASTA format. |
+| `--run_name` | String | Auto (`run_YYYYMMDD_HHMMSS`) | Session identifier. Outputs and logs are written to `results/<run_name>/`. |
+| `--update_genbank` | Flag | `False` | Queries the NCBI Entrez API and writes a new timestamped archive (`data/genbank_YYYY-MM-DD.fasta`) if new sequences are detected. |
+| `--deep_analysis` | Flag | `False` | Enables PuMA L1 ORF extraction and novel type confirmation (`< 90.0%` L1 identity). Exclusive to PaVE mode. |
+| `--plot` | String | `png` | Output format for taxonomic distribution plots (`png` or `pdf`). Exclusive to PaVE mode (requires >= 2 valid strains). |
+
 
 ## Acknowledgments & Citations
 If you use HPVxHunter in your research, please ensure you also cite the foundational tools it relies upon:
