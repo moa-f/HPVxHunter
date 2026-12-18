@@ -3,13 +3,12 @@ import re
 from pathlib import Path
 import csv
 import logging
-import sys
 
-logger = logging.getLogger("EvolutionaryPipeline")
+logger = logging.getLogger(__name__)
 
 # --- DÉCLARATION DE L'EXCEPTION ---
 class DataValidationError(Exception):
-    """Raised when input sequence data is corrupted (e.g., presence of ambiguous 'N' nucleotides)."""
+    """Raised when input sequence data fails strict nucleotide or length validation."""
     pass
 
 # REGEX format PAVE (HPV16-A1_K02718) HPV[Type]-[Lignée][Sous-lignée]_[Accession]
@@ -17,6 +16,7 @@ REGEX_PAVE = re.compile(r'HPV-?([a-zA-Z0-9]+)(?:-(?!REF)([A-Z])(\d*))?', re.IGNO
 
 HR_TYPES = {"HPV16", "HPV18", "HPV31", "HPV33", "HPV35", "HPV39", "HPV45", 
             "HPV51", "HPV52", "HPV56", "HPV58", "HPV59", "HPV66", "HPV68"}
+
 
 def get_fasta_lengths(fasta_path):
     """
@@ -41,6 +41,7 @@ def get_fasta_lengths(fasta_path):
             lengths[header] = seq_len
             
     return lengths
+
 
 def process_vsearch_clusters(vsearch_classic_file, vsearch_non_official_file, out_csv, analyze_dir, db_fasta, sample_fasta, excel_out=None, is_genbank=False):
     """
@@ -80,13 +81,14 @@ def process_vsearch_clusters(vsearch_classic_file, vsearch_non_official_file, ou
                 df = df.drop(columns=['msk_target', 'msk_identity'])
                 
             except pd.errors.EmptyDataError:
+                logger.debug("Non-official VSEARCH file is empty; setting unofficial_match to '-'.")
                 df['unofficial_match'] = "-"
         else:
             df['unofficial_match'] = "NA"
 
     except pd.errors.EmptyDataError:
-        print("[WARNING] The classic VSEARCH file is empty.")
-        cols = ["Sequence", "Match", "Type", "Lineage", "Sub-lineage", "Similarity", "Length Difference", "Results"] if is_genbank else ["Sequence", "Type", "Lineage", "Sub-lineage", "Similarity", "Length Difference", "Results", "Meilleur match non-officiel"]
+        logger.warning("The classic VSEARCH file is empty.")
+        cols = ["Sequence", "Match", "Type", "Lineage", "Sub-lineage", "Similarity", "Length Difference", "Results"] if is_genbank else ["Sequence", "Type", "Lineage", "Sub-lineage", "Similarity", "Length Difference", "Results", "Top Non-Official Match"]
         pd.DataFrame(columns=cols).to_csv(out_csv, sep='\t', index=False)
         return
 
@@ -104,7 +106,7 @@ def process_vsearch_clusters(vsearch_classic_file, vsearch_non_official_file, ou
         # Extraction sécurisée de la colonne alternative
         unoff_match = str(row.unofficial_match) if pd.notna(row.unofficial_match) else "-"
 
-        # Contournement de l'ajout si le pourçentage est 0.0 (Cas d'un outer join sans hit classique)
+        # Contournement de l'ajout si le pourcentage est 0.0 (Cas d'un outer join sans hit classique)
         if 0.0 < perc < 95.0:
             prob_newtypes.append(seq_id)
 
@@ -203,21 +205,23 @@ def process_vsearch_clusters(vsearch_classic_file, vsearch_non_official_file, ou
     # ==========================================
     out_df = pd.DataFrame(results)
     out_df.to_csv(out_csv, sep='\t', index=False)
+    logger.debug(f"Intermediate TSV written: {out_csv} ({len(out_df)} rows).")
 
     if prob_newtypes:
         prob_path = Path(analyze_dir) / "probable_newtypes.txt"
         with open(prob_path, "w") as f:
             for pt in prob_newtypes:
                 f.write(f"{pt}\n")
+        logger.info(f"Detected {len(prob_newtypes)} divergent sequence(s) flagged for deep analysis (<95.0% identity).")
 
     if excel_out:
         writer = pd.ExcelWriter(excel_out, engine='xlsxwriter')
         out_df.to_excel(writer, sheet_name='Results', index=False)
-        workbook  = writer.book
+        workbook = writer.book
         worksheet = writer.sheets['Results']
 
         header_format = workbook.add_format({'bg_color': 'yellow', 'bold': True, 'border': 1})
-        hr_format     = workbook.add_format({'bg_color': '#FFC7CE'})
+        hr_format = workbook.add_format({'bg_color': '#FFC7CE'})
 
         for col_num, value in enumerate(out_df.columns.values):
             worksheet.write(0, col_num, value, header_format)
@@ -228,7 +232,8 @@ def process_vsearch_clusters(vsearch_classic_file, vsearch_non_official_file, ou
                 worksheet.set_row(i, None, hr_format)
 
         writer.close()
-        print(f"[INFO] Rapport Excel généré : {excel_out}")
+        logger.info(f"Excel report generated: {excel_out}")
+
 
 def generate_final_custom_report(tsv_one_path, tsv_two_path, excel_out, format_mode="compact"):
     """
@@ -239,6 +244,7 @@ def generate_final_custom_report(tsv_one_path, tsv_two_path, excel_out, format_m
     try:
         df2 = pd.read_csv(tsv_two_path, sep='\t', header=None, usecols=[0, 1, 2], names=['seq_id', 'hit', 'perc'])
     except pd.errors.EmptyDataError:
+        logger.warning(f"PaVE cross-alignment file is empty: {tsv_two_path}")
         df2 = pd.DataFrame(columns=['seq_id', 'hit', 'perc'])
 
     pave_data = []
@@ -333,11 +339,11 @@ def generate_final_custom_report(tsv_one_path, tsv_two_path, excel_out, format_m
     writer = pd.ExcelWriter(excel_out, engine='xlsxwriter')
     df_final.to_excel(writer, sheet_name='Results', index=False)
     
-    workbook  = writer.book
+    workbook = writer.book
     worksheet = writer.sheets['Results']
 
     header_format = workbook.add_format({'bg_color': 'yellow', 'bold': True, 'border': 1})
-    hr_format     = workbook.add_format({'bg_color': '#FFC7CE'})
+    hr_format = workbook.add_format({'bg_color': '#FFC7CE'})
 
     for col_num, value in enumerate(df_final.columns.values):
         worksheet.write(0, col_num, value, header_format)
@@ -354,7 +360,7 @@ def generate_final_custom_report(tsv_one_path, tsv_two_path, excel_out, format_m
             worksheet.write(row_idx, target_col_idx, cell_value, hr_format)
 
     writer.close()
-    print(f"[INFO] Excel relational report generated: {excel_out}")
+    logger.info(f"Excel relational report generated: {excel_out}")
 
 
 def extract_fasta_sequences(tsv_path, fasta_in_path, fasta_out_path):
@@ -367,8 +373,8 @@ def extract_fasta_sequences(tsv_path, fasta_in_path, fasta_out_path):
     try:
         df = pd.read_csv(tsv_path, sep='\t')
         if df.empty or len(df.columns) < 2:
-            print("[WARNING] Empty or malformed TSV file. No sequences to extract.")
-            open(fasta_out_path, 'w').close() # Crée un fichier vide
+            logger.warning("Empty or malformed TSV file. No sequences to extract.")
+            open(fasta_out_path, 'w').close()
             return
             
         # La colonne 1 (index 1) contient les "Matches" GenBank/Custom
@@ -378,7 +384,7 @@ def extract_fasta_sequences(tsv_path, fasta_in_path, fasta_out_path):
         wanted_ids = set(df[match_col].dropna().astype(str))
         
     except FileNotFoundError:
-        print("[WARNING] Empty or malformed TSV file. No sequences to extract.")
+        logger.warning(f"TSV file not found: {tsv_path}. No sequences to extract.")
         return
 
     # 2. Filtrage du FASTA (lecture en flux)
@@ -396,7 +402,8 @@ def extract_fasta_sequences(tsv_path, fasta_in_path, fasta_out_path):
             if write_flag:
                 f_out.write(line)
                 
-    print(f"[INFO] FASTA extraction completed: {extracted_count} reference sequences isolated to {fasta_out_path}")
+    logger.info(f"FASTA extraction completed: {extracted_count} reference sequence(s) isolated to {fasta_out_path}")
+
 
 def prepare_deep_analysis_fasta(fasta_in_path, id_list_path, fasta_out_path):
     """
@@ -409,11 +416,11 @@ def prepare_deep_analysis_fasta(fasta_in_path, id_list_path, fasta_out_path):
         with open(id_list_path, 'r') as f:
             wanted_ids = {line.strip() for line in f if line.strip()}
     except FileNotFoundError:
-        print(f"[ERROR] Identifier list file not found: {id_list_path}")
+        logger.error(f"Identifier list file not found: {id_list_path}")
         return
 
     if not wanted_ids:
-        print("[INFO] No identifiers found. Creating an empty file.")
+        logger.info("No identifiers found. Creating an empty file.")
         open(fasta_out_path, 'w').close()
         return
 
@@ -450,12 +457,13 @@ def prepare_deep_analysis_fasta(fasta_in_path, id_list_path, fasta_out_path):
         # Traitement de la dernière séquence du buffer
         process_sequence(header, seq_acc)
 
-    print(f"[INFO] PUMA preparation completed: {extracted_count} sequences extracted to {fasta_out_path}")
+    logger.info(f"PUMA preparation completed: {extracted_count} sequence(s) extracted to {fasta_out_path}")
+
 
 def extract_l1_sequences(puma_results_dir, output_fasta):
     """
     Parcourt récursivement le dossier des résultats PUMA pour localiser les fichiers CSV.
-    Extrait la séquence du gène L1 (4ème colonne) et génère un fichier FASTA aggrégé.
+    Extrait la séquence du gène L1 (4ème colonne) et génère un fichier FASTA agrégé.
     Remplace cut_L1.pl.
     """
     puma_dir = Path(puma_results_dir)
@@ -476,9 +484,10 @@ def extract_l1_sequences(puma_results_dir, output_fasta):
                             extracted_count += 1
                             break  # Stoppe la lecture de ce fichier dès que L1 est trouvé
             except Exception as e:
-                print(f"[WARNING] Read error on file {csv_file.name}: {e}")
+                logger.warning(f"Read error on file {csv_file.name}: {e}")
                 
-    print(f"[INFO] L1 extraction completed: {extracted_count} sequences isolated to {output_fasta}")
+    logger.info(f"L1 extraction completed: {extracted_count} sequence(s) isolated to {output_fasta}")
+
 
 def finalize_deep_analysis(vsearch_l1_file, output_excel):
     """
@@ -486,21 +495,18 @@ def finalize_deep_analysis(vsearch_l1_file, output_excel):
     Remplace find_newtype.pl et la conversion Pandas manuelle dans le main.
     """
     try:
-        # --- MODIFICATION 1 : Ajout de la colonne 1 ('hit') dans la lecture ---
         # 0 = Query (Séquence), 1 = Target (Hit), 2 = Identity (%)
         df = pd.read_csv(vsearch_l1_file, sep='\t', header=None, usecols=[0, 1, 2],
                          names=['Sequence', 'hit', 'Identity'])
     except pd.errors.EmptyDataError:
-        logger.warning("[INFO] No L1 results to analyze.") # (Ou print selon votre standard)
+        logger.warning("No L1 results to analyze.")
         return
 
-    # --- MODIFICATION 2 : Extraction du "Plus Proche Voisin" ---
     def extract_closest_type(hit_string):
         match = REGEX_PAVE.search(str(hit_string))
         return f"HPV{match.group(1)}" if match else "ND"
 
     df['Closest Known Type'] = df['hit'].apply(extract_closest_type)
-    # -----------------------------------------------------------
 
     # Application de la règle taxonomique (Seuil 90%)
     df['Puma result'] = df['Identity'].apply(
@@ -510,13 +516,12 @@ def finalize_deep_analysis(vsearch_l1_file, output_excel):
     # Renommage de la colonne pour correspondre à l'en-tête souhaité
     df.rename(columns={'Sequence': 'Sequence with probable new HPV type'}, inplace=True)
 
-    # --- MODIFICATION 3 : Intégration dans le tableau final ---
-    # On ajoute l'Identity et le Closest Known Type pour que le tableau soit compréhensible
     final_df = df[['Sequence with probable new HPV type', 'Identity', 'Closest Known Type', 'Puma result']]
 
     # Sauvegarde directe en Excel
     final_df.to_excel(output_excel, index=False)
-    logger.info(f"[INFO] Final in-depth analysis report generated: {output_excel}")
+    logger.info(f"Final in-depth analysis report generated: {output_excel}")
+
 
 def sanitize_sample_fasta(input_fasta_path, sanitized_fasta_path, min_len=7000, max_len=10000, max_n=4):
     """
@@ -577,17 +582,29 @@ def sanitize_sample_fasta(input_fasta_path, sanitized_fasta_path, min_len=7000, 
             else:
                 current_seq_acc.append(line)
         
-        process_record() # Traitement du dernier buffer
+        process_record()  # Traitement du dernier buffer
 
     # Observabilité
     if dropped_chars:
-        print(f"[WARNING] Strict filtering: Rejected {len(dropped_chars)} sequence(s) containing invalid characters (outside A, C, G, T, N).", file=sys.stderr)
+        logger.warning(
+            f"Strict filtering: Rejected {len(dropped_chars)} sequence(s) containing invalid characters (outside A, C, G, T, N)."
+        )
+        for hdr, chars in dropped_chars:
+            logger.debug(f"Rejected (invalid chars {sorted(chars)}): {hdr}")
     
     if dropped_n:
-        print(f"[WARNING] Ambiguous base filtering: Rejected {len(dropped_n)} sequence(s) containing more than {max_n} 'N' bases.", file=sys.stderr)
+        logger.warning(
+            f"Ambiguous base filtering: Rejected {len(dropped_n)} sequence(s) containing more than {max_n} 'N' bases."
+        )
+        for hdr, count in dropped_n:
+            logger.debug(f"Rejected ({count} 'N' bases): {hdr}")
 
     if dropped_length:
-        print(f"[WARNING] Length filtering: Rejected {len(dropped_length)} sequence(s) outside thresholds ({min_len}-{max_len} bp).", file=sys.stderr)
+        logger.warning(
+            f"Length filtering: Rejected {len(dropped_length)} sequence(s) outside thresholds ({min_len}-{max_len} bp)."
+        )
+        for hdr, length in dropped_length:
+            logger.debug(f"Rejected (length {length} bp): {hdr}")
 
     if kept_count == 0:
         raise DataValidationError(
@@ -595,5 +612,5 @@ def sanitize_sample_fasta(input_fasta_path, sanitized_fasta_path, min_len=7000, 
             f"after strict filtering (invalid characters, >{max_n} 'N' bases, or length boundary violations)."
         )
 
-    print(f"[INFO] Sanitization complete: {kept_count} sequence(s) retained in {sanitized_fasta_path}.")
+    logger.info(f"Sanitization complete: {kept_count} sequence(s) retained in {sanitized_fasta_path}.")
     return kept_count

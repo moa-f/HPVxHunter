@@ -3,9 +3,11 @@ matplotlib.use('Agg')
 import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
-import re
 from pathlib import Path
 import logging
+
+logger = logging.getLogger(__name__)
+
 
 def setup_style():
     """Configuration stricte des paramètres graphiques Matplotlib/Seaborn."""
@@ -21,6 +23,7 @@ def setup_style():
         'font.size': 12
     })
 
+
 def save_plot(filename, output_dir, fmt, width, height, use_tight_layout=True):
     """Encapsulation de la sauvegarde avec application de la résolution."""
     path = Path(output_dir) / f"{filename}.{fmt}"
@@ -34,6 +37,8 @@ def save_plot(filename, output_dir, fmt, width, height, use_tight_layout=True):
     else:
         plt.savefig(path, bbox_inches='tight')
     plt.close()
+    logger.debug(f"Plot generated: {path}")
+
 
 def generate_plots(excel_file, session_name, output_dir, fmt="png", mode="compact"):
     """
@@ -45,7 +50,7 @@ def generate_plots(excel_file, session_name, output_dir, fmt="png", mode="compac
     try:
         df = pd.read_excel(excel_file)
     except Exception as e:
-        print(f"[ERROR] Échec de la lecture du fichier de résultats : {e}")
+        logger.error(f"Failed to read results file '{excel_file}': {e}")
         return
 
     # 1. Extraction et formatage des colonnes cibles
@@ -71,17 +76,18 @@ def generate_plots(excel_file, session_name, output_dir, fmt="png", mode="compac
         data[col] = data[col].replace(['ND', 'NA', 'nan', '', None], pd.NA)
         data[col] = data[col].str.strip()
 
-    data = data.dropna(subset=['Type']) 
+    data = data.dropna(subset=['Type'])
     
     # Remplacement de .apply(lambda) par la vectorisation C-level stricte
     data['Type'] = data['Type'].astype(str).str.replace(r'[^A-Za-z0-9_-]', '', regex=True)
     data = data[data['Type'] != '']
 
-    # --- NOUVELLE CONDITION STRICTE ---
-    # La condition d'arrêt vérifie maintenant si la taille du jeu de données est <= 1
+    # Condition d'arrêt stricte : taille du jeu de données < 2
     if len(data) < 2:
-        print(f"[WARNING] Insufficient data ({len(data)} valid strains detected). Distribution plot skipped.")
-        return  
+        logger.warning(f"Insufficient data ({len(data)} valid strain(s) detected). Distribution plots skipped.")
+        return
+
+    logger.debug(f"Generating plots from {len(data)} valid sequence(s) (format: {fmt}).")
 
     # --- PLOT 1: Distribution des Types ---
     top_20 = data['Type'].value_counts().head(20)
@@ -98,7 +104,6 @@ def generate_plots(excel_file, session_name, output_dir, fmt="png", mode="compac
         ax.text(i, v + (v * 0.02), str(int(v)), ha='center', size=10)
     save_plot(f"{session_name}_types", output_dir, fmt, 10, 6)
 
-
     # --- PLOT 2: Distribution des Lignées par Type ---
     top_types = top_20.index
     lineage_data = data[(data['Type'].isin(top_types)) & (data['Lineage'].notna())]
@@ -106,19 +111,18 @@ def generate_plots(excel_file, session_name, output_dir, fmt="png", mode="compac
     if not lineage_data.empty:
         lineage_counts = lineage_data.groupby(['Type', 'Lineage']).size().reset_index(name='count')
         
-        # NOUVEAU : On filtre l'axe X pour retirer les types sans lignée (les anciens "ND")
-        # tout en conservant l'ordre décroissant initial
+        # Filtrage de l'axe X pour retirer les types sans lignée tout en conservant l'ordre décroissant
         valid_types = [t for t in top_types if t in lineage_counts['Type'].values]
         
         plt.figure(figsize=(12, 7))
-        # Utilisation de valid_types pour l'argument order
         sns.barplot(data=lineage_counts, x='Type', y='count', hue='Lineage', palette='colorblind', order=valid_types)
         plt.xticks(rotation=45, ha='right')
         
-        # Optionnel : Mettre à jour le titre pour refléter le nombre exact affiché
         plt.title(f"Lineages per HPV Type (Top {len(valid_types)})")
         plt.ylabel("Number of Sequences")
         save_plot(f"{session_name}_lineages_per_type", output_dir, fmt, 12, 7)
+    else:
+        logger.debug("No valid lineage annotations found; skipping lineages_per_type plot.")
 
     # --- PLOT 3: Distribution des Sous-Lignées (Top 10 avec Faceting) ---
     top_10_types = data['Type'].value_counts().head(10).index
@@ -140,7 +144,10 @@ def generate_plots(excel_file, session_name, output_dir, fmt="png", mode="compac
             g.fig.suptitle(f"Top {len(top_10_types)} Types - Sublineages per Lineage", y=1.02)
             
             sns.move_legend(g, "center right", bbox_to_anchor=(1.15, 0.5))
-            
             g.fig.subplots_adjust(right=0.85)
 
             save_plot(f"{session_name}_sublineages_top10_types", output_dir, fmt, 14, 10, use_tight_layout=False)
+        else:
+            logger.debug("No numeric sub-lineage groups extracted; skipping sublineages_top10_types plot.")
+    else:
+        logger.debug("No valid sub-lineage annotations found; skipping sublineages_top10_types plot.")

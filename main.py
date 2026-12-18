@@ -20,12 +20,54 @@ from core.analysis import (process_vsearch_clusters,
 
 from core.visualize import generate_plots
 
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s',
-    handlers=[logging.StreamHandler(sys.stdout)]
-)
-logger = logging.getLogger("EvolutionaryPipeline")
+LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+
+
+def configure_console_logging():
+    """Initialize root logger with INFO console output and silence noisy third-party loggers."""
+    root_logger = logging.getLogger()
+    root_logger.setLevel(logging.DEBUG)
+    root_logger.handlers.clear()
+
+    console_handler = logging.StreamHandler(sys.stdout)
+    console_handler.setLevel(logging.INFO)
+    console_handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    root_logger.addHandler(console_handler)
+
+    for noisy_lib in ("matplotlib", "PIL", "fontTools"):
+        logging.getLogger(noisy_lib).setLevel(logging.WARNING)
+
+
+def attach_file_logger(log_path: Path):
+    """Attach a UTF-8 DEBUG FileHandler once the run directory exists."""
+    file_handler = logging.FileHandler(log_path, mode="w", encoding="utf-8")
+    file_handler.setLevel(logging.DEBUG)
+    file_handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    logging.getLogger().addHandler(file_handler)
+
+
+def run_external_cmd(cmd: list, step_name: str):
+    """Execute an external command and route stdout/stderr to the logging system."""
+    logger.debug(f"[{step_name}] Command: {' '.join(cmd)}")
+    try:
+        result = subprocess.run(cmd, check=True, capture_output=True, text=True)
+        if result.stdout and result.stdout.strip():
+            logger.debug(f"[{step_name} stdout]\n{result.stdout.strip()}")
+        if result.stderr and result.stderr.strip():
+            logger.debug(f"[{step_name} stderr]\n{result.stderr.strip()}")
+        return result
+    except subprocess.CalledProcessError as e:
+        logger.error(f"[{step_name}] Failed with exit code {e.returncode}.")
+        if e.stdout and e.stdout.strip():
+            logger.error(f"[{step_name} stdout]\n{e.stdout.strip()}")
+        if e.stderr and e.stderr.strip():
+            logger.error(f"[{step_name} stderr]\n{e.stderr.strip()}")
+        raise
+
+
+configure_console_logging()
+logger = logging.getLogger("hpvxhunter")
+
 
 EXCLUSION_PATTERN = re.compile(
     r'patent|-A/|vaccine|method|quantification|amplification|diagnostic|transcript|splice|primer|probe',
@@ -33,6 +75,7 @@ EXCLUSION_PATTERN = re.compile(
 )
 
 SCRIPT_DIR = Path(__file__).parent.resolve()
+GENBANK_ARCHIVE_PATTERN = re.compile(r"^genbank_\d{4}-\d{2}-\d{2}(\.fasta)?$", re.IGNORECASE)
 
 def parse_arguments():
     # Détermination du chemin absolu du répertoire contenant le script 
@@ -84,24 +127,56 @@ def validate_arguments(args):
     Apply domain validation rules and I/O controls
     to the raw parameters parsed by argparse.
     """
-    # 1. Validation du fichier Sample 
+    # 1. Validation du fichier Sample
     if not Path(args.sample).is_file():
-        print(f"Error: Sample file '{args.sample}' does not exist.", file=sys.stderr)
+        logger.critical(f"Sample file '{args.sample}' does not exist.")
         sys.exit(1)
 
-    # 2. Arbre décisionnel strict pour la base de données (--db)
-    db_input = str(args.db).lower() 
+    # 2. Arbre décisionnel strict pour --db (PaVE vs GenBank vs Custom)
+    data_dir = (SCRIPT_DIR / "data").resolve()
+    raw_db_path = Path(args.db)
+    db_input = str(args.db).lower()
 
-    if re.fullmatch(r"pave(_\w+)?", db_input) and not db_input.endswith((".fasta", ".fa", ".fna")):
-        # On définit les DEUX nouvelles bases
-        db_classic_path = SCRIPT_DIR / "data" / "pave_classic.fasta"
-        db_non_official_path = SCRIPT_DIR / "data" / "pave_non_official.fasta"
-        print(f"[INFO] Base PAVE. Version : {db_input}")
-        args.db = db_input # Maintien de la version (ex: pave_2026) en variable
+    args.is_pave = False
+    args.is_genbank = False
+
+    # Cas 1 : Mode PaVE (alias court, pas un fichier FASTA)
+    if re.fullmatch(r"pave(_\w+)?", db_input) and not db_input.endswith((".fasta", ".fa", ".fna")) and not raw_db_path.is_file():
+        args.is_pave = True
+        args.db = db_input
+        logger.info(f"PaVE database selected. Version: {db_input}")
+
+    # Cas 2 : Mode GenBank dernière version ("--db genbank")
+    elif db_input == "genbank":
+        args.is_genbank = True
+        args.db = "genbank"
+
+    # Cas 3 : Mode GenBank versionnée par alias ("--db genbank_2026-10-10")
+    # ou chemin explicite pointant DANS data/ ("--db data/genbank_2026-10-10.fasta")
+    elif (
+        (GENBANK_ARCHIVE_PATTERN.fullmatch(db_input) and not raw_db_path.is_file())
+        or (
+            raw_db_path.is_file()
+            and raw_db_path.resolve().parent == data_dir
+            and GENBANK_ARCHIVE_PATTERN.fullmatch(raw_db_path.name)
+        )
+    ):
+        args.is_genbank = True
+        filename = raw_db_path.name if raw_db_path.suffix.lower() == ".fasta" else f"{raw_db_path.name}.fasta"
+        target_archive = data_dir / filename
+
+        if not target_archive.is_file():
+            available = [p.stem for p in sorted(data_dir.glob("genbank_*.fasta"), reverse=True)]
+            logger.critical(f"GenBank archive '{target_archive}' does not exist. Available versions in data/: {available if available else 'None'}")
+            
+            sys.exit(1)
+
+        args.db = str(target_archive)
+
+    # Cas 4 : Mode Custom DB (tout autre fichier FASTA existant, même si son nom contient "genbank" ou "pave")
     else:
-        # Validation sécurisée de l'existence du fichier Custom (Correction du bug args.sample)
-        if db_input != "genbank" and not Path(args.db).is_file():
-            print(f"Error: Database file '{args.db}' does not exist.", file=sys.stderr)
+        if not raw_db_path.is_file():
+            logger.critical(f"Database file '{args.db}' does not exist.")
             sys.exit(1)
 
     # 3. Assainissement du nom de session
@@ -109,6 +184,7 @@ def validate_arguments(args):
         args.run_name = re.sub(r'[^a-zA-Z0-9_-]', '', args.run_name)
 
     return args
+
 
 
 
@@ -125,7 +201,7 @@ def get_remote_genbank_count():
             record = Entrez.read(handle)
             return int(record["Count"])
     except Exception as e:
-        print(f"[ERROR] Failed to connect to NCBI. : {e}", file=sys.stderr)
+        logger.error(f"Failed to connect to NCBI: {e}")
         return -1
 
 def download_genbank_fasta(output_path, total_count):
@@ -245,7 +321,7 @@ def run_post_processing(args, analyze_dir, final_dir, vsearch_classic, vsearch_n
     try:
         # BRANCHE 1 : PAVE 
         if args.is_pave:
-            print("[INFO] Primary analysis based on PaVE database")
+            logger.info("Primary analysis based on PaVE database.")
             process_vsearch_clusters(
                 vsearch_classic_file=vsearch_classic, 
                 vsearch_non_official_file=vsearch_non_official,
@@ -259,7 +335,7 @@ def run_post_processing(args, analyze_dir, final_dir, vsearch_classic, vsearch_n
 
         # BRANCHE 2 : GENBANK (Avec contre-alignement sur PaVE)
         elif args.is_genbank:
-            print("[INFO] Main Analysis Based on GenBank Database (Cross-aligned with PaVE)")
+            logger.info("Main analysis based on GenBank database (cross-aligned with PaVE).")
             genbank_matches_fasta = analyze_dir / "genbank_matches.fasta"
             besthit_genbank_match_tsv = analyze_dir / "besthit_genbank_match.tsv"
 
@@ -300,7 +376,7 @@ def run_post_processing(args, analyze_dir, final_dir, vsearch_classic, vsearch_n
 
         # BRANCHE 3 : CUSTOM DB (Alignement direct sur Custom + PaVE, sans remapping)
         else:
-            print("[INFO] Main Analysis Based on Custom Database (merged with PaVE)")
+            logger.info("Main analysis based on Custom database (merged with PaVE).")
             process_vsearch_clusters(
                 vsearch_classic_file=vsearch_classic,
                 vsearch_non_official_file=None,
@@ -313,7 +389,7 @@ def run_post_processing(args, analyze_dir, final_dir, vsearch_classic, vsearch_n
             )
 
     except subprocess.CalledProcessError as e:
-        print(f"[ERROR] VSEARCH subprocess execution failed. Exit code: {e.returncode}", file=sys.stderr)
+        logger.critical(f"VSEARCH subprocess execution failed (exit code: {e.returncode}).")
         sys.exit(1)
 
 
@@ -343,7 +419,7 @@ def run_deep_analysis(args, analyze_dir, final_dir):
 
     # 2. Évaluation de la seconde porte logique (Existence du fichier déclencheur)
     if probable_newtypes_txt.is_file():
-        print("[INFO] Deep analysis of divergent types...")
+        logger.info("Deep analysis of divergent types initiated.")
 
         # Préparation des chemins via l'opérateur de surcharge /
         prob_newtypes_fasta = analyze_dir / f"{args.run_name}_prob_newtypes.fasta"
@@ -392,6 +468,7 @@ def run_deep_analysis(args, analyze_dir, final_dir):
                 output_excel=result_deep_xlsx
             )
         except subprocess.CalledProcessError:
+            logger.error("Deep analysis aborted due to an external tool error (see details above).")
             pass
 
 # ==========================================
@@ -403,10 +480,12 @@ if __name__ == "__main__":
     args_bruts = parse_arguments()
     args_valides = validate_arguments(args_bruts)
 
+    
     # 2. Synchronisation GenBank (Protégée)
     args_finaux = args_valides
-    if args_finaux and "genbank" in str(args_finaux.db).lower():
+    if args_finaux.is_genbank and str(args_finaux.db).lower() == "genbank":
         args_finaux = setup_genbank_db(args_valides)
+
         
     # Sécurité ultime au cas où la fonction renverrait quand même du vide
     if args_finaux is None:
@@ -426,6 +505,16 @@ if __name__ == "__main__":
     analyze_dir.mkdir(parents=True, exist_ok=True)
     final_dir.mkdir(parents=True, exist_ok=True)
 
+    
+    # Initialisation du fichier de log dédié au run
+    log_file = run_dir / f"{args_finaux.run_name}.log"
+    attach_file_logger(log_file)
+    logger.info(f"Run initialized: {args_finaux.run_name}")
+    logger.info(f"Log file: {log_file}")
+    logger.debug(f"CLI invocation: {' '.join(sys.argv)}")
+    logger.info(f"Input sample: {args_finaux.sample}")
+    logger.info(f"Target database: {args_finaux.db}")
+
 
     # 5. Définition des fichiers intermédiaires
     out_csv = analyze_dir / f"results_{args_finaux.run_name}.tsv"
@@ -443,79 +532,73 @@ if __name__ == "__main__":
     logger.info(f"Starting VSEARCH sequence alignment for run: {args_finaux.run_name}")
     
     # DÉFINITION LOCALE DES CHEMINS (AVEC VERSIONING PAVE ET GENBANK)
-    db_arg_lower = str(args_finaux.db).lower()
-    is_pave_mode = bool(re.fullmatch(r"pave(_\w+)?", db_arg_lower)) and not db_arg_lower.endswith((".fasta", ".fa", ".fna"))
-    is_genbank_mode = False
-    
+    data_dir = SCRIPT_DIR / "data"
+    is_pave_mode = args_finaux.is_pave
+    is_genbank_mode = args_finaux.is_genbank
+
     if is_pave_mode:
-        data_dir = SCRIPT_DIR / "data"
-        
-        # Extraction du suffixe de version saisi par l'utilisateur
-        version_suffix = db_arg_lower.replace("pave", "") 
-        
-        # Assignation de la version par défaut si l'argument strict "--db pave" est utilisé
-        if not version_suffix:
-            version_suffix = "_2026"
-            
-        # Construction des chemins absolus
+        version_suffix = str(args_finaux.db).lower().replace("pave", "") or "_2026"
         db_classic_path = data_dir / f"pave_classic{version_suffix}.fasta"
         db_non_official_path = data_dir / f"pave_non_official{version_suffix}.fasta"
-        
-        # Validation de l'existence des fichiers physiques
+
         if not db_classic_path.exists() or not db_non_official_path.exists():
             logger.critical(f"Error: PaVE reference files not found ({db_classic_path.name} or {db_non_official_path.name})")
             sys.exit(1)
-    else:
-        data_dir = SCRIPT_DIR / "data"
 
-        if db_arg_lower == "genbank":
-            is_genbank_mode = True
+    elif is_genbank_mode:
+        if str(args_finaux.db).lower() == "genbank":
             archives = sorted(list(data_dir.glob("genbank_*.fasta")), reverse=True)
             db_classic_path = archives[0] if archives else data_dir / "genbank_database.fasta"
-        elif Path(args_finaux.db).name.lower().startswith("genbank_"):
-            is_genbank_mode = True
-            db_classic_path = Path(args_finaux.db)
         else:
-            pave_classic_ref = data_dir / "pave_classic_2026.fasta"
-            if not pave_classic_ref.exists():
-                logger.critical(f"Error: Reference file not found ({pave_classic_ref.name})")
-                sys.exit(1)
-            merged_db_path = analyze_dir / f"{args_finaux.run_name}_custom_plus_pave.fasta"
-            logger.info(f"Merging custom DB ({Path(args_finaux.db).name}) with {pave_classic_ref.name}...")
-            db_classic_path = merge_custom_with_pave(Path(args_finaux.db), pave_classic_ref, merged_db_path)
-
+            db_classic_path = Path(args_finaux.db)
         db_non_official_path = None
+
+    else:
+        pave_classic_ref = data_dir / "pave_classic_2026.fasta"
+        if not pave_classic_ref.exists():
+            logger.critical(f"Error: Reference file not found ({pave_classic_ref.name})")
+            sys.exit(1)
+        merged_db_path = analyze_dir / f"{args_finaux.run_name}_custom_plus_pave.fasta"
+        logger.info(f"Merging custom DB ({Path(args_finaux.db).name}) with {pave_classic_ref.name}...")
+        db_classic_path = merge_custom_with_pave(Path(args_finaux.db), pave_classic_ref, merged_db_path)
+        db_non_official_path = None
+
 
     try:
         if is_pave_mode:
-            # === DUAL-SEARCH PAVE ===
             vsearch_classic = analyze_dir / f"{args_finaux.run_name}_classic.tsv"
             vsearch_non_official = analyze_dir / f"{args_finaux.run_name}_msk.tsv"
-            
+
             vsearch_classic_cmd = [
                 "vsearch", "--usearch_global", str(sanitized_sample), "--db", str(db_classic_path),
                 "--id", "0", "--maxaccepts", "1", "--threads", "8", "--blast6out", str(vsearch_classic)
             ]
-            
             vsearch_non_official_cmd = [
                 "vsearch", "--usearch_global", str(sanitized_sample), "--db", str(db_non_official_path),
                 "--id", "0", "--maxaccepts", "1", "--threads", "8", "--blast6out", str(vsearch_non_official)
             ]
-            
-            subprocess.run(vsearch_classic_cmd, check=True)
-            subprocess.run(vsearch_non_official_cmd, check=True)
-            logger.info("[INFO] PaVE alignment completed successfully.")
+
+            run_external_cmd(vsearch_classic_cmd, "VSEARCH PaVE classic")
+            run_external_cmd(vsearch_non_official_cmd, "VSEARCH PaVE non-official")
+            logger.info("PaVE alignment completed successfully.")
         else:
-            # === SINGLE-SEARCH GENBANK/CUSTOM ===
             vsearch_classic = analyze_dir / f"{args_finaux.run_name}_sample.tsv"
             vsearch_non_official = None
-            
+
             vsearch_cmd = [
                 "vsearch", "--usearch_global", str(sanitized_sample), "--db", str(db_classic_path),
                 "--id", "0", "--maxaccepts", "1", "--threads", "8", "--blast6out", str(vsearch_classic)
             ]
-            subprocess.run(vsearch_cmd, check=True)
-            logger.info("Alignement unique terminé avec succès.")
+            run_external_cmd(vsearch_cmd, "VSEARCH single-search")
+            logger.info("Single alignment completed successfully.")
+
+    except FileNotFoundError:
+        logger.critical("'vsearch' executable not found in the system PATH.")
+        sys.exit(1)
+    except subprocess.CalledProcessError as e:
+        logger.critical(f"VSEARCH execution failed (exit code: {e.returncode}).")
+        sys.exit(1)
+
             
     except FileNotFoundError:
         logger.critical("[ERROR] 'vsearch' executable not found or not present in the system PATH.")
@@ -540,11 +623,11 @@ if __name__ == "__main__":
     # 8. Analyse approfondie (PUMA / L1)
     run_deep_analysis(args_finaux, analyze_dir, final_dir)
 
-    # ======= FINAL PLOTS =======
+ # ======= FINAL PLOTS =======
     if args_finaux.is_pave:
         excel_results = final_dir / f"{args_finaux.run_name}_results.xlsx"
         if excel_results.exists():
-            print(f"[INFO] Generating distribution plots ({args_finaux.plot})...")
+            logger.info(f"Generating distribution plots ({args_finaux.plot})...")
             generate_plots(
                 excel_file=excel_results,
                 session_name=args_finaux.run_name,
@@ -552,11 +635,10 @@ if __name__ == "__main__":
                 fmt=args_finaux.plot,
                 mode="compact"
             )
-            print(f"[INFO] Plots saved in: {final_dir}")
+            logger.info(f"Plots saved in: {final_dir}")
         else:
-            print("[WARNING] PaVE Results Excel file not found. Skipping plot generation.")
+            logger.warning("PaVE results Excel file not found. Skipping plot generation.")
     else:
-        # Message propre et informatif pour les bases Custom et GenBank
-        print("[INFO] Custom/GenBank run detected. Plot generation is exclusive to PaVE (Skipping).")
+        logger.info("Custom/GenBank run detected. Plot generation is exclusive to PaVE (skipping).")
 
-    print("\n[SUCCÈS] Pipeline execution completed.")
+    logger.info("Pipeline execution completed successfully.")
