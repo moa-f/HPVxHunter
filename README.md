@@ -82,10 +82,17 @@ docker pull fmoa/hpvxhunter:latest
 For active development or local execution without containerization.
 
 ```bash
-git clone https://github.com/moa-f/HPVxHunter.git
+git clone [https://github.com/moa-f/HPVxHunter.git](https://github.com/moa-f/HPVxHunter.git)
 cd HPVxHunter
 conda env create -f environment.yml
 conda activate HPVxHunter
+```
+
+### Option C: Apptainer / Singularity (HPC Environments)
+For shared High-Performance Computing (HPC) clusters where Docker is unavailable, pull and convert the Docker Hub image directly into a `.sif` container:
+
+```bash
+apptainer pull hpvxhunter.sif docker://fmoa/hpvxhunter:latest
 ```
 
 ## Usage via Docker
@@ -97,13 +104,12 @@ The image natively embeds the `test_data` directory. To validate the container r
 
 ```bash
 docker run --rm \
-  -v $(pwd)/results:/app/results \
+  -v "$(pwd)/results":/app/results \
   fmoa/hpvxhunter:latest \
   --db pave \
   --sample test_data/test.fasta \
   --run_name "validation_run"
 ```
-
 
 ### 2. Production Execution (Real Data)
 Docker operates in an isolated file system. To allow the software to read your sequences, you must explicitly link a local directory to the container.
@@ -112,16 +118,15 @@ Docker operates in an isolated file system. To allow the software to read your s
 
 **Step 2:** Run the pipeline using the following command. Modify `clinical_01.fasta` to match your actual file name, and adjust `clinical_cohort_A` for your desired output folder name.
 
-
 ```bash
 docker run --rm \
   -v "$(pwd)/input":/app/input \
   -v "$(pwd)/results":/app/results \
   fmoa/hpvxhunter:latest \
-  --db genbank \
+  --db pave \
   --sample /app/input/clinical_01.fasta \
   --run_name "clinical_cohort_A" \
-  --deep_analysis 
+  --deep_analysis
 ```
 
 ## Usage via Local Conda
@@ -138,11 +143,44 @@ python3 main.py --sample test_data/test.fasta --run_name "clinical_cohort_A"
 python3 main.py --db genbank --update_genbank --sample test_data/test.fasta
 ```
 
-**3. Deep Analysis Execution:**
+**3. Deep Analysis Execution (PaVE Mode):**
 ```bash
-python3 main.py --db pave_2026 --sample test_data/test.fasta --deep_analysis 
+python3 main.py --db pave_2026 --sample test_data/test.fasta --deep_analysis
 ```
-## Command-Line Arguments
+
+## Usage via Apptainer / Singularity (HPC)
+
+Because `.sif` images execute as read-only SquashFS filesystems and inherit the host working directory, output directories must exist on the host and be explicitly bind-mounted with `-B`.
+
+### 1. Environment Validation (Test Run)
+```bash
+mkdir -p results
+
+apptainer run --cleanenv \
+  -B "$(pwd)/results":/app/results \
+  hpvxhunter.sif \
+  --db pave \
+  --sample /app/test_data/test.fasta \
+  --run_name "validation_sif"
+```
+
+### 2. Production Execution (Real Data)
+```bash
+mkdir -p input results
+
+apptainer run --cleanenv \
+  -B "$(pwd)/input":/app/input \
+  -B "$(pwd)/results":/app/results \
+  hpvxhunter.sif \
+  --db pave \
+  --sample /app/input/clinical_01.fasta \
+  --run_name "clinical_cohort_A" \
+  --deep_analysis
+```
+
+> **Note on `--update_genbank` with `.sif`:** Because `/app/data` inside a `.sif` image is read-only, updating GenBank archives requires mounting a writable host `data/` directory (containing the PaVE reference files) via `-B "$(pwd)/data":/app/data`.
+
+
 ## Command-Line Arguments
 
 | Argument | Type | Default | Description |
