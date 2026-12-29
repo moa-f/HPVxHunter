@@ -12,9 +12,9 @@ dependencies:
   - python=3.8.18
   - blast=2.17.0
   - matplotlib
+  - libtiff=4.4.*
   - xlsxwriter
   - seaborn
   - openpyxl
   - entrez-direct=24.0
   - ncbi-vdb=3.2.1
-
