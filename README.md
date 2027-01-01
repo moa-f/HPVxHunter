@@ -90,7 +90,7 @@ docker pull fmoa/hpvxhunter:latest
 For active development or local execution without containerization.
 
 ```bash
-git clone [https://github.com/moa-f/HPVxHunter.git](https://github.com/moa-f/HPVxHunter.git)
+git clone https://github.com/moa-f/HPVxHunter.git
 cd HPVxHunter
 conda env create -f environment.yml
 conda activate HPVxHunter
